@@ -2572,6 +2572,8 @@ els.cardSearch.addEventListener("input", () => {
 });
 
 document.querySelector("#maximizeOwnedCards").addEventListener("click", () => {
+  if (!window.confirm("全カードの所持枚数を一括で4枚に変更しますか？（カルドラ等を除く）")) return;
+
   let updatedKinds = 0;
   for (const card of state.cards) {
     const limit = cardCopyLimit(card.id);
