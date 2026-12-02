@@ -98,6 +98,7 @@ const GUEST_STORAGE_KEY = "cepter-prompt-atelier-guest-session-v1";
 const GUEST_KEY_STORAGE_KEY = "cepter-prompt-atelier-guest-key-v1";
 const INITIAL_DATA_VERSION = "20260620-initial-book-repair1";
 const BOOK_SIZE = 40;
+const DEFAULT_CARD_COPY_LIMIT = 4;
 const DEFAULT_BOOK_ID = "starter-water-air";
 const DEFAULT_BOOK_NAME = "ブック水風";
 const PROFILE_HEADINGS = ["#このブックのストラテジー、狙っている勝ち筋", "#このブックのコアとなるカード", "#参考にしたい情報（テキスト or URL）"];
@@ -401,6 +402,19 @@ function stableCardId(tab, game, name) {
   return `${tab}-${game}-${name}`.replace(/\s+/g, "-");
 }
 
+const SINGLE_COPY_CARD_IDS = new Set([
+  ...["アビサルモナーク", "オニキス"].map((name) => stableCardId("neutral", "ビギンズ", name)),
+  ...["カルドラ", "ビステア", "テレイア", "イクシア", "セレニア"].map((name) => stableCardId("spell", "ビギンズ", name)),
+]);
+
+function cardCopyLimit(cardId) {
+  return SINGLE_COPY_CARD_IDS.has(cardId) ? 1 : DEFAULT_CARD_COPY_LIMIT;
+}
+
+function clampCardCount(cardId, value) {
+  return Math.min(cardCopyLimit(cardId), Math.max(0, Math.trunc(Number(value) || 0)));
+}
+
 const CARD_ID_ALIASES = {
   [stableCardId("spell", "ビギンズ", "ランドプロテクション")]: stableCardId("spell", "ビギンズ", "ランドプロテクト"),
 };
@@ -427,8 +441,9 @@ function normalizeCardCountMap(counts) {
   for (const [rawId, rawCount] of Object.entries(counts)) {
     const cardId = resolveStoredCardId(rawId);
     const count = Number(rawCount || 0);
-    if (!cardId || count <= 0) continue;
-    normalized[cardId] = Number(normalized[cardId] || 0) + count;
+    if (!cardId || !Number.isFinite(count) || count <= 0) continue;
+    normalized[cardId] = (normalized[cardId] || 0) + count;
+    if (SINGLE_COPY_CARD_IDS.has(cardId)) normalized[cardId] = clampCardCount(cardId, normalized[cardId]);
   }
   return normalized;
 }
@@ -564,9 +579,9 @@ function cardMapFromEntries(entries) {
       missing.push(entry.name);
       continue;
     }
-    counts[card.id] = Number(counts[card.id] || 0) + entry.count;
+    counts[card.id] = (counts[card.id] || 0) + entry.count;
   }
-  return { counts, missing };
+  return { counts: normalizeCardCountMap(counts), missing };
 }
 
 async function loadInitialBookData() {
@@ -610,11 +625,11 @@ async function loadInitialBookData() {
   } catch (error) {
     console.warn(error);
     state.defaultBooks = [createInitialBookFromCards()];
-    state.defaultOwnedByCardId = Object.fromEntries(
+    state.defaultOwnedByCardId = normalizeCardCountMap(Object.fromEntries(
       state.cards
         .filter((card) => Number(card.owned || 0) > 0)
         .map((card) => [card.id, Number(card.owned || 0)]),
-    );
+    ));
     els.bookStatus.textContent = "初期ブックデータを読み込めませんでした。サンプル値で表示しています。";
   }
 }
@@ -802,7 +817,7 @@ function captureOwnedFromCards() {
 function applyOwnedToCards() {
   state.ownedByCardId = normalizeCardCountMap(state.ownedByCardId);
   state.cards.forEach((card) => {
-    card.owned = Math.min(4, Number(state.ownedByCardId[card.id] || 0));
+    card.owned = clampCardCount(card.id, state.ownedByCardId[card.id]);
   });
 }
 
@@ -846,7 +861,7 @@ async function seedRemoteUserData() {
     .map(([cardId, count]) => ({
       user_id: state.supabaseUser.id,
       card_id: cardId,
-      owned_count: Math.min(4, Math.max(0, Number(count || 0))),
+      owned_count: clampCardCount(cardId, count),
     }));
   if (ownedRows.length) {
     const { error } = await supabaseClient.from("owned_cards").upsert(ownedRows);
@@ -870,7 +885,7 @@ async function seedRemoteUserData() {
       .map(([cardId, count]) => ({
         book_id: createdBook.id,
         card_id: cardId,
-        card_count: Math.min(4, Math.max(0, Number(count || 0))),
+        card_count: clampCardCount(cardId, count),
       }));
     if (bookCardRows.length) {
       const { error } = await supabaseClient.from("book_cards").insert(bookCardRows);
@@ -914,7 +929,7 @@ async function insertRemoteBookCards(bookId, cards) {
     .map(([cardId, count]) => ({
       book_id: bookId,
       card_id: cardId,
-      card_count: Math.min(4, Math.max(0, Number(count || 0))),
+      card_count: clampCardCount(cardId, count),
     }));
   if (!bookCardRows.length) return;
   const { error } = await supabaseClient.from("book_cards").insert(bookCardRows);
@@ -960,7 +975,7 @@ async function repairEmptyRemoteOwnedCards(remoteOwned) {
     .map(([cardId, count]) => ({
       user_id: state.supabaseUser.id,
       card_id: cardId,
-      owned_count: Math.min(4, Math.max(0, Number(count || 0))),
+      owned_count: clampCardCount(cardId, count),
     }));
   if (!ownedRows.length) return false;
   await supabaseClient.from("owned_cards").delete().eq("user_id", state.supabaseUser.id);
@@ -1085,7 +1100,7 @@ async function saveRemoteUserData() {
       .map(([cardId, count]) => ({
         user_id: state.supabaseUser.id,
         card_id: cardId,
-        owned_count: Math.min(4, Math.max(0, Number(count || 0))),
+        owned_count: clampCardCount(cardId, count),
       }));
     await supabaseClient.from("owned_cards").delete().eq("user_id", state.supabaseUser.id);
     if (ownedRows.length) {
@@ -1113,7 +1128,7 @@ async function saveRemoteUserData() {
         .map(([cardId, count]) => ({
           book_id: book.id,
           card_id: cardId,
-          card_count: Math.min(4, Math.max(0, Number(count || 0))),
+          card_count: clampCardCount(cardId, count),
         })),
     );
     if (bookCardRows.length) {
@@ -1181,7 +1196,7 @@ function setPendingCardChanges(pending) {
 }
 
 function persistAppState(options = {}) {
-  captureActiveBookFromCards();
+  if (options.captureBook !== false) captureActiveBookFromCards();
   captureOwnedFromCards();
   const payload = {
     skillText: els.skillText.value,
@@ -1239,7 +1254,7 @@ function initializeStoredState() {
     state.currentBookId = state.books[0].id;
   }
   state.ownedByCardId = normalizeCardCountMap(
-    savedAsRegistered && saved?.ownedByCardId && typeof saved.ownedByCardId === "object" ? saved.ownedByCardId : state.defaultOwnedByCardId,
+    saved?.ownedByCardId && typeof saved.ownedByCardId === "object" ? saved.ownedByCardId : state.defaultOwnedByCardId,
   );
   if (refreshGuestInitialData || shouldRepairInitialOwnedCards(state.ownedByCardId)) {
     state.ownedByCardId = normalizeCardCountMap(state.defaultOwnedByCardId);
@@ -2018,22 +2033,26 @@ function visibleCards() {
 
 function renderCards() {
   const cards = visibleCards();
-  const countControl = (card, type, value, label) => `
+  const countControl = (card, type, value, label) => {
+    const limit = cardCopyLimit(card.id);
+    const inputValue = clampCardCount(card.id, value);
+    return `
     <div class="count-control" data-count-control>
       <div class="range-count mobile-count-control">
         <span class="range-value">${value}</span>
-        <div class="thumb-slider" aria-label="${escapeHtml(label)}" role="slider" aria-valuemin="0" aria-valuemax="4" aria-valuenow="${Math.min(4, Number(value || 0))}">
+        <div class="thumb-slider" aria-label="${escapeHtml(label)}" role="slider" aria-valuemin="0" aria-valuemax="${limit}" aria-valuenow="${inputValue}">
           <div class="thumb-slider-track" aria-hidden="true"></div>
-          <button class="thumb-slider-thumb" data-drag-${type}="${card.id}" type="button" aria-label="${escapeHtml(label)}をドラッグで変更" style="left: ${Math.min(4, Number(value || 0)) * 25}%"></button>
+          <button class="thumb-slider-thumb" data-drag-${type}="${card.id}" type="button" aria-label="${escapeHtml(label)}をドラッグで変更" style="left: ${(inputValue / limit) * 100}%"></button>
         </div>
       </div>
       <div class="stepper-count desktop-count-control">
         <button class="count-step" data-step-${type}="${card.id}" data-delta="-1" type="button" aria-label="${escapeHtml(label)}を1減らす">-</button>
-        <input class="table-count-number" aria-label="${escapeHtml(label)}" data-${type}="${card.id}" type="number" inputmode="numeric" min="0" max="4" value="${Math.min(4, Number(value || 0))}" />
+        <input class="table-count-number" aria-label="${escapeHtml(label)}" data-${type}="${card.id}" type="number" inputmode="numeric" min="0" max="${limit}" value="${inputValue}" />
         <button class="count-step" data-step-${type}="${card.id}" data-delta="1" type="button" aria-label="${escapeHtml(label)}を1増やす">+</button>
       </div>
     </div>
-  `;
+    `;
+  };
   els.cardGrid.innerHTML = `
     <div class="card-table-wrap">
       <table class="card-table">
@@ -2552,6 +2571,25 @@ els.cardSearch.addEventListener("input", () => {
   renderCards();
 });
 
+document.querySelector("#maximizeOwnedCards").addEventListener("click", () => {
+  let updatedKinds = 0;
+  for (const card of state.cards) {
+    const limit = cardCopyLimit(card.id);
+    if (card.owned === limit) continue;
+    card.owned = limit;
+    updatedKinds++;
+  }
+  if (!updatedKinds) {
+    els.bookStatus.textContent = "すべてのカードの所持枚数が上限に達しています。";
+    return;
+  }
+  setPendingCardChanges(true);
+  persistAppState({ sync: false, captureBook: false });
+  renderCards();
+  updateSummary();
+  els.bookStatus.textContent = `所持カード${updatedKinds}種の枚数を変更しました。`;
+});
+
 els.cardGrid.addEventListener("input", (event) => {
   const ownedId = event.target.dataset.owned;
   const bookId = event.target.dataset.book;
@@ -2563,7 +2601,7 @@ els.cardGrid.addEventListener("input", (event) => {
 function updateCardCount(id, field, value, sourceElement, options = {}) {
   const card = state.cards.find((item) => item.id === id);
   if (!card) return;
-  const nextValue = Math.min(4, Math.max(0, Number(value || 0)));
+  const nextValue = clampCardCount(id, value);
   const previousValue = Number(card[field] || 0);
   card[field] = nextValue;
   sourceElement?.closest("[data-count-control]")?.querySelectorAll("input").forEach((input) => {
@@ -2576,7 +2614,7 @@ function updateCardCount(id, field, value, sourceElement, options = {}) {
     slider.setAttribute("aria-valuenow", String(nextValue));
   });
   sourceElement?.closest("[data-count-control]")?.querySelectorAll(".thumb-slider-thumb").forEach((thumb) => {
-    thumb.style.left = `${nextValue * 25}%`;
+    thumb.style.left = `${(nextValue / cardCopyLimit(id)) * 100}%`;
   });
   captureActiveBookFromCards();
   if (!options.skipPending && previousValue !== nextValue) setPendingCardChanges(true);
@@ -2640,7 +2678,7 @@ els.cardGrid.addEventListener("click", (event) => {
 function sliderValueFromPointer(slider, clientX) {
   const rect = slider.getBoundingClientRect();
   const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
-  return Math.min(4, Math.max(0, Math.round(ratio * 4)));
+  return Math.round(ratio * Number(slider.getAttribute("aria-valuemax")));
 }
 
 els.cardGrid.addEventListener("pointerdown", (event) => {
